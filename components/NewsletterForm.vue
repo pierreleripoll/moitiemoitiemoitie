@@ -1,21 +1,6 @@
 <template>
   <div class="newsletter-component">
-    <form
-      method="post"
-      action="https://newsletter.infomaniak.com/external/submit"
-      target="_blank"
-      class="newsletter-form"
-      @submit="handleSubmit"
-    >
-      <!-- Hidden fields for Infomaniak configuration -->
-      <input type="email" name="email" style="display: none" />
-      <input
-        type="hidden"
-        name="key"
-        value="eyJpdiI6IkpxcWUrcitWcnBIclFteHZuNWlneUJ5enB2NHlHZHhKR2FyRWxBQTBjYWM9IiwidmFsdWUiOiJ0K2xQZ3ZCQjE1YzA0UFIrcGt6ZVwvQXhsOVJac3lkWXNnRVZBNlk3TWxhaz0iLCJtYWMiOiI4YWM0N2ZlZmQ3ZDI0ZDU4NDJkZDBhZjIzODcxZjFlMTI5NzI1ZjBlZDBjMjFkOWQwMmY4OGZhMDcyMGIyNmU2In0="
-      />
-      <input type="hidden" name="webform_id" value="20157" />
-
+    <form class="newsletter-form" @submit.prevent="handleSubmit">
       <!-- Form header -->
       <h2 class="newsletter-title">Newsletter</h2>
       <p class="newsletter-subtitle">
@@ -26,7 +11,7 @@
       <!-- Success message -->
       <div v-if="submitted" class="newsletter-success">
         <h4>Votre inscription a été enregistrée avec succès !</h4>
-        <button @click="resetForm" class="newsletter-button">
+        <button type="button" @click="resetForm" class="newsletter-button">
           &laquo; Retour
         </button>
       </div>
@@ -40,13 +25,11 @@
             <span class="required">*</span>
           </div>
           <input
-            type="text"
+            type="email"
             id="email"
-            name="inf[1]"
-            data-inf-meta="1"
-            data-inf-error=""
+            autocomplete="email"
             v-model="email"
-            required="required"
+            required
           />
         </div>
 
@@ -58,9 +41,7 @@
           <input
             type="text"
             id="firstname"
-            name="inf[2]"
-            data-inf-meta="2"
-            data-inf-error=""
+            autocomplete="given-name"
             v-model="firstname"
           />
         </div>
@@ -73,9 +54,7 @@
           <input
             type="text"
             id="lastname"
-            name="inf[3]"
-            data-inf-meta="3"
-            data-inf-error=""
+            autocomplete="family-name"
             v-model="lastname"
           />
         </div>
@@ -88,9 +67,21 @@
           intégré dans chacun de nos mails.)
         </div>
 
+        <!-- Captcha. Only in the browser, so we never miss its message -->
+        <iframe
+          v-if="captchaId"
+          :key="captchaId"
+          :src="CAPTCHA_URL"
+          title="Captcha"
+          class="newsletter-captcha"
+          sandbox="allow-same-origin allow-scripts allow-popups"
+        />
+
+        <p v-if="error" class="newsletter-error" role="alert">{{ error }}</p>
+
         <!-- Submit button -->
         <div class="form-submit">
-          <button type="submit" :disabled="loading" class="newsletter-button">
+          <button type="submit" :disabled="loading || !captchaId" class="newsletter-button">
             {{ loading ? "Envoi..." : "Valider" }}
           </button>
         </div>
@@ -100,7 +91,19 @@
 </template>
 
 <script setup>
-import { ref } from "vue";
+import { ref, onMounted, onBeforeUnmount } from "vue";
+
+// These values come from the code that Infomaniak gives for the form
+// (Manager > Newsletter > Formulaires). If the form changes there, update them.
+const WEBFORM_ID = "20157";
+const WEBFORM_KEY =
+  "eyJpdiI6IjhUczYzYWNWakRRdnJKSTM2UlRlXC9FanpyT05sQ1Z1bFVrNFJ1WFJXcG1jPSIsIm1hYyI6IjZlNjNjNzI5NjVmY2JmZWNiYjliM2VjZjY3NThlYjNmMTc5MWI0M2Y4ZWI4ZWYyNmFkZTljMTUxMzQ1MzFlOTQiLCJ2YWx1ZSI6ImdYYlVJZGExRnhxVVl6bFBvVUM4d2ZoZFJJdzhUN0xmTXZ3aVJsOXlFUEk9In0=";
+const SUBMIT_URL = `https://newsletter.infomaniak.com/v3/api/1/newsletters/webforms/${WEBFORM_ID}/submit`;
+const CAPTCHA_URL =
+  "https://captcha.infomaniak.com/widget/?sitekey=wKJaAigS1e48fWgqtjvg5w7rKA6QIwmy";
+
+const GENERIC_ERROR =
+  "L'inscription n'a pas fonctionné. Réessayez dans une minute ou écrivez-nous par mail.";
 
 // Form state
 const email = ref("");
@@ -108,17 +111,89 @@ const firstname = ref("");
 const lastname = ref("");
 const submitted = ref(false);
 const loading = ref(false);
+const error = ref("");
 
-// Handle form submission
-const handleSubmit = async (event) => {
+// The captcha iframe sends us a token when the visitor ticks the box.
+// A new captchaId reloads the iframe (0 = not displayed yet).
+const captchaId = ref(0);
+let captchaToken = "";
+
+const resetCaptcha = () => {
+  captchaToken = "";
+  captchaId.value++;
+};
+
+const onCaptchaMessage = (event) => {
+  if (event.origin !== new URL(CAPTCHA_URL).origin) return;
+  if (event.data?.token) {
+    captchaToken = event.data.token;
+    error.value = "";
+  }
+};
+
+onMounted(() => {
+  window.addEventListener("message", onCaptchaMessage);
+  resetCaptcha();
+});
+onBeforeUnmount(() => window.removeEventListener("message", onCaptchaMessage));
+
+// Infomaniak doesn't allow fetch from another site (no CORS), only JSONP:
+// we load the URL as a script, and it calls our callback with the result.
+const jsonp = (url, params) =>
+  new Promise((resolve, reject) => {
+    const callback = `newsletterCallback${Date.now()}`;
+    const script = document.createElement("script");
+    const timeout = setTimeout(() => finish(reject, new Error("timeout")), 15000);
+
+    const finish = (done, value) => {
+      clearTimeout(timeout);
+      script.remove();
+      // keep an empty function, in case the answer comes after the timeout
+      window[callback] = () => {};
+      done(value);
+    };
+
+    window[callback] = (result) => finish(resolve, result);
+    script.onerror = () => finish(reject, new Error("network"));
+    // "_" avoids the browser cache
+    script.src = `${url}?${new URLSearchParams({ ...params, callback, _: Date.now() })}`;
+    document.head.appendChild(script);
+  });
+
+const handleSubmit = async () => {
+  if (loading.value) return;
+  if (!captchaToken) {
+    error.value = "Cochez la case du captcha avant de valider.";
+    return;
+  }
+
   loading.value = true;
-
-  // Since the form opens in a new tab (target="_blank"),
-  // we can show the success message immediately
-  setTimeout(() => {
-    submitted.value = true;
+  error.value = "";
+  try {
+    const result = await jsonp(SUBMIT_URL, {
+      email: "", // trap for bots, must stay empty
+      key: WEBFORM_KEY,
+      webform_id: WEBFORM_ID,
+      "inf[1]": email.value,
+      "inf[2]": firstname.value,
+      "inf[3]": lastname.value,
+      mcaptcha__token: captchaToken,
+    });
+    const errors = result.err || {};
+    if (Object.keys(errors).length === 0) {
+      submitted.value = true;
+    } else if ("1" in errors) {
+      error.value = errors["1"] || "Cette adresse email n'est pas valide.";
+    } else {
+      error.value = Object.values(errors).find(Boolean) || GENERIC_ERROR;
+    }
+  } catch {
+    error.value = GENERIC_ERROR;
+  } finally {
     loading.value = false;
-  }, 1000);
+    // a token works only once
+    resetCaptcha();
+  }
 };
 
 // Reset the form
@@ -184,6 +259,19 @@ input:focus {
   font-size: smaller;
   margin: 0rem 0 1rem;
   line-height: 1.2;
+}
+
+.newsletter-captcha {
+  width: 100%;
+  max-width: 304px;
+  height: 78px;
+  border: none;
+  margin-bottom: 1rem;
+}
+
+.newsletter-error {
+  color: red;
+  margin: 0 0 1rem;
 }
 
 .form-submit {
