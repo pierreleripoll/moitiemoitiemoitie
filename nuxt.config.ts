@@ -1,5 +1,5 @@
 export default defineNuxtConfig({
-  devtools: { enabled: true },
+  devtools: { enabled: false },
   modules: [
     "@nuxt/image",
     "@nuxt/fonts",
@@ -69,9 +69,19 @@ export default defineNuxtConfig({
     },
   },
   devServer: {
-    host: "0.0.0.0", // Listen on all network interfaces
+    host: "localhost",
     // Each wtx worktree gets its own port in FRONTEND_PORT. The main checkout keeps 3000.
     port: Number(process.env.FRONTEND_PORT) || 3000,
+  },
+  vite: {
+    server: {
+      fs: {
+        // Nuxt 3.17 asks Vite for files by short path (/pages/index.vue). Since 6.4.6 Vite only
+        // accepts full paths, so without this list every page answers 403 in dev.
+        // Remove it when Nuxt is updated to 3.18 or later.
+        allow: ["/node_modules", "/.nuxt", "/app.vue", "/pages", "/components", "/composables", "/plugins"],
+      },
+    },
   },
   site: {
     url: "https://moitiemoitiemoitie.ch/",
